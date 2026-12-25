@@ -23,7 +23,7 @@ The Festival of Lanterns begins at dusk, and every landmark's lantern is still u
 - **M** — the full map of the vale, with the festival ledger and your golden road route
 - **Click** — flag a waypoint (in the world, or on the big map); **wheel** — zoom; **P** — pause
 
-A golden dotted route follows the road graph to your objective, a compass strip carries every landmark at its true bearing, the minimap and the big map are drawn from the same geography as the ground, and name plates label each landmark as you approach. Eighteen glow-stars hide off the roads for couriers who wander. Villagers and sheep amble about their days, deer watch from the forest edge, and the afternoon turns to dusk and then festival night while you travel — lantern posts light the roads home, and fireflies come out over the meadows.
+A golden dotted route follows the road graph to your objective, a compass strip carries every landmark at its true bearing, the minimap and the big map are drawn from the same geography as the ground, and name plates label each landmark once you have discovered it. Eighteen glow-stars hide off the roads for couriers who wander. The nine villagers talk — stop with **E** and they will teach you the bridges, the shortcuts and where the stars hide. Weather moves over the vale: cloud shadows race the meadows, a shower cell wanders the valley and turns fields to soup for the cart, birds cross in a loose V and butterflies work the flowers. **N** toggles the procedural sound — birdsong by day, crickets after dark, wind, cart rumble and chimes, all synthesized, no audio files. The afternoon turns to dusk and then festival night while you travel — lantern posts light the roads home, and fireflies come out over the meadows.
 
 ## Running it
 
@@ -44,7 +44,10 @@ Screenshots were staged with the game's own `?shot=1` … `?shot=4` scenes and r
 - `game/src/render.js` — procedural painting: pre-rendered ground, depth-sorted world, light
 - `game/src/hud.js` — quest panel, compass, minimap, big map, title / pause / festival screens
 - `game/src/input.js` — keyboard and mouse as intentions
-- `game/src/main.js` — state, movement, cart, day cycle, camera, staged shots
+- `game/src/dialogue.js` — what the nine villagers say: route knowledge, in their voices
+- `game/src/weather.js` — cloud shadows, the wandering shower, bird flock, butterflies, rain
+- `game/src/sound.js` — procedural WebAudio: birdsong, crickets, wind, cart rumble, chimes
+- `game/src/main.js` — state, movement, cart, talk, discovery, day cycle, camera, staged shots
 
 ## License
 

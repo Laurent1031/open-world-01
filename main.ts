@@ -1,4 +1,6 @@
-// Lantern Vale — hand-in program (Node 22, standard library only).
+// Lantern Vale v2 — hand-in program (Node 22, standard library only).
+// v2 adds villager dialogue, landmark discovery, moving weather and
+// procedural sound to the open world; this program's job is unchanged.
 //
 // The game itself is the static site under game/ (open game/index.html in a
 // desktop browser; it needs no network and no build step). This program's
@@ -44,7 +46,7 @@ try {
   const dossier = buildDossier(outputDir, caps);
   writeFileSync(join(outputDir, 'dossier.json'), dossier);
   // One line of confirmation for a local run; the grader ignores stdout.
-  console.log(`Lantern Vale handed in: dossier.json (${dossier.length} bytes) in ${outputDir}`);
+  console.log(`Lantern Vale v2 handed in: dossier.json (${dossier.length} bytes) in ${outputDir}`);
 } catch (err) {
   if (err instanceof DossierError) {
     console.error(`Lantern Vale refused: ${err.message}`);
