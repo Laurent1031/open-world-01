@@ -9,6 +9,7 @@ import {
 } from './world.js';
 import { QUEST_TITLE, QUEST_STEPS, currentStep, litLandmarks } from './quests.js';
 import { VIEW_W, VIEW_H, roundRect } from './render.js';
+import { weatherLabel } from './weather.js';
 
 const INK = '#fff6dd';
 const GOLD = '#ffd94d';
@@ -50,11 +51,94 @@ const metres = (worldUnits) => `${Math.round(worldUnits / 10)} m`;
 export function drawHud(ctx, state) {
   drawQuestPanel(ctx, state);
   drawCompass(ctx, state);
+  drawSkyChip(ctx, state);
   drawMinimap(ctx, state);
   drawStatusBar(ctx, state);
+  if (state.dialogue && state.elapsed < state.dialogue.until) {
+    drawSpeechBubble(ctx, state);
+  }
   if (state.promptText) drawPrompt(ctx, state.promptText);
   if (state.toast && state.elapsed < state.toast.until) drawToast(ctx, state.toast.text);
   drawObjectiveArrow(ctx, state);
+}
+
+// Time of day, weather and sound state on one small chip under the
+// compass: a sun/moon arc dot, the clock, and what the sky is doing.
+function drawSkyChip(ctx, state) {
+  const cx = VIEW_W / 2 + 24;
+  panel(ctx, cx - 118, 84, 236, 36, 18);
+  const hour = state.clock;
+  const hh = Math.floor(hour);
+  const mm = Math.floor((hour - hh) * 60);
+  const clockText = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  const isDay = hour > 6.2 && hour < 18.6;
+  ctx.fillStyle = isDay ? GOLD : '#cdd8ff';
+  ctx.beginPath();
+  ctx.arc(cx - 88, 102, 8, 0, Math.PI * 2);
+  ctx.fill();
+  if (!isDay) {
+    ctx.fillStyle = 'rgba(22,36,28,0.92)';
+    ctx.beginPath();
+    ctx.arc(cx - 84, 99, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = INK;
+  ctx.font = 'bold 16px Georgia, serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    `${clockText} · ${weatherLabel(state)} · ${state.soundOn ? '♪ on' : '♪ off'}`,
+    cx - 70, 103,
+  );
+  ctx.textBaseline = 'alphabetic';
+}
+
+// A villager's words, in a bubble over their head with their name.
+function drawSpeechBubble(ctx, state) {
+  const d = state.dialogue;
+  const cam = state.camera;
+  const sx = (d.x - cam.x) * cam.zoom + VIEW_W / 2;
+  const sy = (d.y - cam.y) * cam.zoom + VIEW_H / 2;
+  ctx.font = '16.5px Georgia, serif';
+  const maxW = 330;
+  // Measure wrapped height first so the bubble fits its words.
+  const words = d.text.split(' ');
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const trial = line ? `${line} ${word}` : word;
+    if (ctx.measureText(trial).width > maxW - 36 && line) {
+      lines.push(line);
+      line = word;
+    } else line = trial;
+  }
+  if (line) lines.push(line);
+  const w = Math.min(maxW, Math.max(...lines.map((l) => ctx.measureText(l).width)) + 40);
+  const h = 34 + lines.length * 21;
+  const x = clamp(sx - w / 2, 16, VIEW_W - w - 16);
+  const y = clamp(sy - 118 - h, 130, VIEW_H - h - 120);
+  ctx.fillStyle = 'rgba(255,250,235,0.96)';
+  roundRect(ctx, x, y, w, h, 14);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(122,84,32,0.75)';
+  ctx.lineWidth = 2;
+  roundRect(ctx, x, y, w, h, 14);
+  ctx.stroke();
+  // Tail down toward the speaker.
+  ctx.fillStyle = 'rgba(255,250,235,0.96)';
+  ctx.beginPath();
+  ctx.moveTo(clamp(sx, x + 24, x + w - 24) - 9, y + h - 2);
+  ctx.lineTo(clamp(sx, x + 24, x + w - 24) + 9, y + h - 2);
+  ctx.lineTo(clamp(sx, x + 24, x + w - 24), y + h + 14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#8a5a08';
+  ctx.font = 'bold 14px Georgia, serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(d.name.toUpperCase(), x + 18, y + 24);
+  ctx.fillStyle = '#2c2416';
+  ctx.font = '16.5px Georgia, serif';
+  lines.forEach((l, i) => ctx.fillText(l, x + 18, y + 48 + i * 21));
 }
 
 function drawQuestPanel(ctx, state) {
@@ -229,9 +313,14 @@ function drawValeMap(ctx, state, x, y, w, h, detailed) {
     ctx.rotate(Math.PI / 2);
     ctx.fillText('the Shimmering Sea', 0, 0);
     ctx.restore();
-    ctx.fillStyle = 'rgba(38,84,44,0.95)';
-    ctx.fillText('Pinewood', sx(470), sy(980));
-    ctx.fillStyle = 'rgba(96,84,58,0.95)';
+    // Region names carry a pale halo so tree-dots never eat the words.
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(240,246,220,0.75)';
+    ctx.fillStyle = 'rgba(30,66,36,0.97)';
+    ctx.strokeText('Pinewood', sx(430), sy(1080));
+    ctx.fillText('Pinewood', sx(430), sy(1080));
+    ctx.fillStyle = 'rgba(84,70,44,0.97)';
+    ctx.strokeText('the Highland', sx(2950), sy(2590));
     ctx.fillText('the Highland', sx(2950), sy(2590));
   }
   // Roads.
@@ -286,15 +375,25 @@ function drawValeMap(ctx, state, x, y, w, h, detailed) {
     ctx.arc(px, py, detailed ? 8 : 5.5, 0, Math.PI * 2);
     ctx.fill(); ctx.stroke();
     if (detailed) {
+      // Hand-tuned label seats so neighbours never collide: the
+      // lighthouse label sits below its dot, clear of Starfall's.
+      const seat = {
+        beacon: [6, 34], starfall: [-16, -28], pagoda: [0, -30],
+        sunfield: [0, -30], emberwick: [-8, -30],
+      }[lm.id] || [0, -28];
+      const found = !state.discovered || state.discovered.has(lm.id);
+      const label = found ? lm.name : `${lm.name} ?`;
       ctx.font = 'bold 19px Georgia, serif';
-      const labelW = ctx.measureText(lm.name).width + 18;
-      const labelX = clamp(px, x + labelW / 2 + 4, x + w - labelW / 2 - 4);
-      const labelY = py - 26 < y + 18 ? py + 28 : py - 26;
-      ctx.fillStyle = isTarget ? 'rgba(122,74,8,0.94)' : 'rgba(24,38,30,0.85)';
+      const labelW = ctx.measureText(label).width + 18;
+      const labelX = clamp(px + seat[0], x + labelW / 2 + 4, x + w - labelW / 2 - 4);
+      const labelY = clamp(py + seat[1], y + 18, y + h - 18);
+      ctx.fillStyle = isTarget
+        ? 'rgba(122,74,8,0.96)'
+        : found ? 'rgba(24,38,30,0.88)' : 'rgba(70,76,66,0.82)';
       roundRect(ctx, labelX - labelW / 2, labelY - 14, labelW, 28, 14);
       ctx.fill();
-      ctx.fillStyle = isTarget ? '#ffe9a8' : INK;
-      ctx.fillText(lm.name, labelX, labelY + 1);
+      ctx.fillStyle = isTarget ? '#ffe9a8' : found ? INK : '#d5dbc8';
+      ctx.fillText(label, labelX, labelY + 1);
     }
   }
   // Cart and courier.
@@ -346,8 +445,12 @@ function drawMinimap(ctx, state) {
 
 // The full map: the vale, the route, and the festival ledger beside it.
 export function drawBigMap(ctx, state) {
-  ctx.fillStyle = 'rgba(12,22,17,0.72)';
+  // Near-opaque: the world behind must not ghost through the map.
+  ctx.fillStyle = 'rgba(10,19,14,0.96)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.fillStyle = '#16241c'; // solid under the panel: no ghosting
+  roundRect(ctx, 56, 40, VIEW_W - 112, VIEW_H - 80, 22);
+  ctx.fill();
   panel(ctx, 56, 40, VIEW_W - 112, VIEW_H - 80, 22);
   ctx.fillStyle = GOLD;
   ctx.font = 'bold 34px Georgia, serif';
@@ -385,7 +488,26 @@ export function drawBigMap(ctx, state) {
   ctx.fillStyle = '#d8e6c8';
   ctx.font = '16.5px Georgia, serif';
   ctx.fillText(`★ Glow-stars found: ${state.starsCollected.size} / 18`, lx, legendY);
-  ctx.fillText(state.cart.riding ? 'Riding the lantern cart' : 'On foot — cart waits where you left it', lx, legendY + 28);
+  const foundCount = state.discovered ? state.discovered.size : 7;
+  ctx.fillText(`◆ Landmarks discovered: ${foundCount} / 7`, lx, legendY + 28);
+  ctx.fillText(
+    state.cart.riding ? 'Riding the lantern cart' : 'On foot — cart waits where you left it',
+    lx, legendY + 56,
+  );
+  // Scale bar under the map: 100 m of road, honest to the graph.
+  const barW = (1000 / WORLD_W) * 760;
+  ctx.strokeStyle = '#d8e6c8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(92, 712);
+  ctx.lineTo(92 + barW, 712);
+  ctx.moveTo(92, 704); ctx.lineTo(92, 720);
+  ctx.moveTo(92 + barW, 704); ctx.lineTo(92 + barW, 720);
+  ctx.stroke();
+  ctx.fillStyle = '#d8e6c8';
+  ctx.font = '15px Georgia, serif';
+  ctx.fillText('100 m', 100 + barW, 718);
+  ctx.fillText(`Sky: ${weatherLabel(state)}`, 92 + barW + 90, 718);
   ctx.fillStyle = GOLD;
   ctx.font = 'bold 17px Georgia, serif';
   ctx.fillText('M or Esc — back to the road', lx, VIEW_H - 76);
@@ -421,8 +543,8 @@ function drawStatusBar(ctx, state) {
   panel(ctx, VIEW_W - 452, VIEW_H - 92, 430, 70, 16);
   ctx.fillStyle = '#d8e6c8';
   ctx.font = '16.5px Georgia, serif';
-  ctx.fillText('WASD move · Shift sprint · E interact / cart', VIEW_W - 430, VIEW_H - 58);
-  ctx.fillText('M map · Click waypoint · Wheel zoom · P pause', VIEW_W - 430, VIEW_H - 32);
+  ctx.fillText('WASD move · Shift sprint · E talk / cart / light', VIEW_W - 430, VIEW_H - 58);
+  ctx.fillText('M map · Click waypoint · Wheel zoom · N sound · P pause', VIEW_W - 430, VIEW_H - 32);
 }
 
 function drawPrompt(ctx, text) {
@@ -461,7 +583,7 @@ function drawObjectiveArrow(ctx, state) {
   const sy = (target.y - cam.y) * cam.zoom + VIEW_H / 2;
   if (sx > 70 && sx < VIEW_W - 70 && sy > 70 && sy < VIEW_H - 70) return;
   const angle = Math.atan2(sy - VIEW_H / 2, sx - VIEW_W / 2);
-  const ex = clamp(sx, 84, VIEW_W - 84);
+  const ex = clamp(sx, 118, VIEW_W - 118); // label stays inside the frame
   let ey = clamp(sy, 150, VIEW_H - 130);
   if (ex > VIEW_W - 300 && ey < 300) ey = 312; // never hide under the minimap
   ctx.save();

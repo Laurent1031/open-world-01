@@ -57,6 +57,11 @@ export class Input {
     return this.keys.has('shift');
   }
 
+  // Any fresh key this frame? (Used to wake the audio on first touch.)
+  anyPressed() {
+    return this.pressed.size > 0;
+  }
+
   // True once per physical press, then the press is spent.
   wasPressed(key) {
     if (!this.pressed.has(key)) return false;

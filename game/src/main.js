@@ -1,15 +1,21 @@
-// main.js — Lantern Vale's heartbeat: state, movement with weight, the
-// cart, the quest, the day turning to dusk, the camera, and the staged
-// screenshot scenes (?shot=1..4) that show the vale at its best.
+// main.js — Lantern Vale's heartbeat (v2): state, movement with weight,
+// the cart, the quest, villagers who talk, landmarks worth discovering,
+// weather over the roads, procedural sound, the day turning to dusk,
+// the camera, and the staged screenshot scenes (?shot=1..4).
 
 import {
-  WORLD_W, WORLD_H, STARS, landmarkById, routeBetween, routeLength,
+  WORLD_W, WORLD_H, STARS, LANDMARKS, landmarkById, routeBetween, routeLength,
   moveWithCollision, onRoad, isWater, clamp, dist,
 } from './world.js';
 import { QUEST_STEPS, currentStep } from './quests.js';
 import { Input } from './input.js';
 import { drawScene, VIEW_W, VIEW_H } from './render.js';
 import { drawHud, drawBigMap, drawTitle, drawPause, drawComplete } from './hud.js';
+import { ValeAudio } from './sound.js';
+import { makeWeather, updateWeather } from './weather.js';
+import { talkLine } from './dialogue.js';
+
+const audio = new ValeAudio();
 
 const canvas = document.getElementById('vale');
 const ctx = canvas.getContext('2d');
@@ -76,6 +82,12 @@ function freshState() {
     promptText: '',
     toast: null,
     bursts: [],
+    dialogue: null, // { name, text, x, y, until } speech bubble
+    talkCounts: {},
+    discovered: new Set(['emberwick']),
+    weather: makeWeather(),
+    rainOverride: undefined,
+    soundOn: true,
     camera: { x: 760, y: 1460, zoom: 0.92 },
     shotMode: 0,
   };
@@ -93,7 +105,9 @@ function toast(text, seconds = 4.2) {
 
 function updateLight() {
   const sun = Math.sin(((state.clock - 6) / 12) * Math.PI); // 1 at noon
-  state.darkness = clamp(0.92 - sun * 1.25, 0, 0.92);
+  // Dusk is a gradient, not a switch: half-dark at sunset, full
+  // night an hour later, clear daylight through the afternoon.
+  state.darkness = clamp((0.35 - sun) / 0.75, 0, 1) * 0.92;
   const toSunset = Math.abs(state.clock - 18.35);
   const toSunrise = Math.abs(state.clock - 6.4);
   state.warmth = clamp(1 - Math.min(toSunset, toSunrise) / 1.5, 0, 1);
@@ -123,6 +137,7 @@ function completeQuestStep() {
   const target = landmarkById(step.landmark);
   burst(target.x, target.y - 60);
   burst(state.player.x, state.player.y - 50);
+  audio.chime('quest');
   state.questIndex += 1;
   toast(step.done, 5.5);
   refreshRoute();
@@ -141,10 +156,48 @@ function interactTarget() {
     }
   }
   if (state.cart.riding) return { kind: 'dismount', label: '[E]  Step down from the cart' };
+  // Villagers teach the geography: talk before riding, they are closer.
+  let nearest = null;
+  let nearestDist = 105;
+  for (const npc of state.npcs) {
+    const d = dist(state.player.x, state.player.y, npc.x, npc.y);
+    if (d < nearestDist) { nearest = npc; nearestDist = d; }
+  }
+  if (nearest) return { kind: 'talk', npc: nearest, label: `[E]  Talk to ${nearest.name}` };
   if (dist(state.player.x, state.player.y, state.cart.x, state.cart.y) < 120) {
     return { kind: 'ride', label: '[E]  Ride the lantern cart' };
   }
   return null;
+}
+
+function talkTo(npc) {
+  const nth = state.talkCounts[npc.name] || 0;
+  state.talkCounts[npc.name] = nth + 1;
+  npc.face = state.player.x >= npc.x ? 1 : -1;
+  npc.wait = Math.max(npc.wait, 4.5); // they stop and chat
+  state.dialogue = {
+    name: npc.name,
+    text: talkLine(npc.name, nth),
+    x: npc.x,
+    y: npc.y,
+    until: state.elapsed + 5.2,
+  };
+  statusLine.textContent = `${npc.name}: ${state.dialogue.text}`;
+  audio.chime('talk');
+}
+
+// Arriving somewhere new is an event: banner, burst, chime, and the
+// landmark's name plate and map label switch on for good.
+function checkDiscovery() {
+  for (const lm of LANDMARKS) {
+    if (state.discovered.has(lm.id)) continue;
+    if (dist(state.player.x, state.player.y, lm.x, lm.y) < 320) {
+      state.discovered.add(lm.id);
+      burst(lm.x, lm.y - 90);
+      audio.chime('discover');
+      toast(`Discovered ${lm.name} — ${state.discovered.size} of 7. ${lm.blurb}`, 5);
+    }
+  }
 }
 
 function doInteract() {
@@ -152,6 +205,8 @@ function doInteract() {
   if (!target) return;
   if (target.kind === 'quest') {
     completeQuestStep();
+  } else if (target.kind === 'talk') {
+    talkTo(target.npc);
   } else if (target.kind === 'ride') {
     state.cart.riding = true;
     toast('The pony knows the roads. Carts fly on roads, crawl off them.', 3.6);
@@ -177,7 +232,9 @@ function updatePlayer(dt) {
 
   if (cart.riding) {
     // The cart has weight: it gathers speed, coasts, and hates fields.
-    const topSpeed = state.onRoadNow ? 545 : 315;
+    // Rain turns fields to soup — in a shower the road is worth more.
+    const rain = state.weather ? state.weather.rain : 0;
+    const topSpeed = state.onRoadNow ? 545 : 315 * (1 - rain * 0.38);
     cart.vx += dir.x * 980 * dt;
     cart.vy += dir.y * 980 * dt;
     const drag = Math.exp(-dt * (dir.x || dir.y ? 0.55 : 1.5));
@@ -271,6 +328,7 @@ function collectStars() {
     if (dist(state.player.x, state.player.y, star.x, star.y) < 52) {
       state.starsCollected.add(star.id);
       burst(star.x, star.y - 26);
+      audio.chime('star');
       toast(`Glow-star found — ${state.starsCollected.size} of 18. The vale rewards wandering.`, 3.4);
     }
   }
@@ -321,7 +379,8 @@ function applyShot(shot) {
   };
   if (shot === 1) {
     // Cover: on the road between Emberwick and the Windmill Crossroads,
-    // cart alongside, the golden route running east toward the bridges.
+    // Miller Bram mid-sentence about the road ahead, cart alongside,
+    // the golden route running east toward the bridges.
     place(1262, 1362, 1330, 1280, 0.78, 15.7, 3);
     state.player.face = 1;
     state.player.moving = true;
@@ -332,6 +391,15 @@ function applyShot(shot) {
     state.cart.y = 1442;
     state.cart.angle = -0.12;
     state.starsCollected = new Set([0, 11, 16]);
+    state.discovered = new Set(['emberwick', 'pinewatch', 'windmill']);
+    const bram = state.npcs.find((n) => n.name === 'Miller Bram');
+    bram.x = 1372; bram.y = 1408; bram.face = -1;
+    state.dialogue = {
+      name: 'Miller Bram',
+      text: talkLine('Miller Bram', 0),
+      x: bram.x, y: bram.y, until: state.elapsed + 999,
+    };
+    state.rainOverride = 0;
   } else if (shot === 2) {
     // The full map at the crossroads, route crossing the North Bridge.
     place(1560, 1320, 1560, 1240, 0.9, 15.0, 3);
@@ -340,10 +408,13 @@ function applyShot(shot) {
     state.cart.angle = 0.2;
     state.heading = -0.4;
     state.starsCollected = new Set([0, 11, 16, 12]);
+    state.discovered = new Set(['emberwick', 'pinewatch', 'windmill', 'starfall']);
+    state.rainOverride = 0;
     state.mode = 'map';
   } else if (shot === 3) {
-    // Dusk on the North Bridge, riding east toward the lighthouse.
-    place(2345, 980, 2780, 900, 0.7, 18.5, 3);
+    // Dusk on the North Bridge, riding east; camera pulled west and
+    // down so the whole lighthouse stands clear of compass and minimap.
+    place(2345, 980, 2820, 840, 0.64, 18.5, 3);
     state.cart.x = 2345;
     state.cart.y = 980;
     state.cart.angle = 0;
@@ -351,19 +422,25 @@ function applyShot(shot) {
     state.cart.riding = true;
     state.heading = 0;
     state.starsCollected = new Set([0, 11, 16, 12, 2]);
+    state.discovered = new Set(['emberwick', 'pinewatch', 'windmill', 'starfall']);
+    state.rainOverride = 0;
   } else if (shot === 4) {
-    // Night at the lit pagoda, one lantern still to deliver.
-    place(2740, 2265, 2860, 2020, 0.76, 19.05, 5);
+    // Deep night at the lit pagoda, one lantern still to deliver;
+    // cart parked clear of the trees on the highland road.
+    place(2740, 2265, 2890, 2050, 0.84, 19.7, 5);
     state.player.face = 1;
     state.player.moving = true;
     state.player.walkPhase = 2.2;
     state.heading = 0.3;
-    state.cart.x = 2590;
-    state.cart.y = 2340;
-    state.cart.angle = 0.18;
+    state.cart.x = 2565;
+    state.cart.y = 2195;
+    state.cart.angle = 0.1;
     state.starsCollected = new Set([0, 11, 16, 12, 2, 6, 14]);
+    state.discovered = new Set(['emberwick', 'pinewatch', 'windmill', 'starfall', 'beacon', 'pagoda']);
+    state.rainOverride = 0;
   }
   updateLight();
+  updateWeather(state);
   refreshRoute();
 }
 
@@ -371,6 +448,12 @@ function applyShot(shot) {
 
 function handleInput() {
   const click = input.takeClick();
+  if (click || input.anyPressed()) audio.ensure(); // first gesture wakes sound
+  if (input.wasPressed('n')) {
+    audio.ensure();
+    state.soundOn = audio.toggle();
+    toast(state.soundOn ? 'Sound on — birds, wind and chimes.' : 'Sound off.', 2.4);
+  }
   const wheel = input.takeWheel();
   if (wheel !== 0 && (state.mode === 'play' || state.mode === 'title')) {
     state.camera.zoom = clamp(state.camera.zoom - wheel * 0.09, 0.7, 1.32);
@@ -387,7 +470,9 @@ function handleInput() {
   if (state.mode === 'complete') {
     if (input.wasPressed('enter')) {
       const keepShot = state.shotMode;
+      const keepSound = state.soundOn;
       Object.assign(state, freshState());
+      state.soundOn = keepSound;
       state.mode = 'play';
       state.shotMode = keepShot;
       refreshRoute();
@@ -439,6 +524,7 @@ function update(dt) {
   if (state.shotMode) {
     // Staged scenes hold their pose; only light and animation breathe.
     updateLight();
+    updateWeather(state);
     return;
   }
   handleInput();
@@ -448,6 +534,8 @@ function update(dt) {
     updateWanderers(state.npcs, dt, 62);
     updateWanderers(state.animals, dt, 44);
     collectStars();
+    checkDiscovery();
+    if (state.dialogue && state.elapsed > state.dialogue.until) state.dialogue = null;
     state.routeTimer -= dt;
     if (state.routeTimer <= 0) {
       state.routeTimer = 0.45;
@@ -471,6 +559,8 @@ function update(dt) {
     updateCamera(dt);
   }
   updateLight();
+  updateWeather(state);
+  audio.update(state);
   state.bursts = state.bursts.filter((b) => state.elapsed - b.born < 1.5);
 }
 

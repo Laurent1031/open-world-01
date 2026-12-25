@@ -11,6 +11,9 @@ import {
   distanceToRoad, highlandAmount, makeRng, clamp, dist,
 } from './world.js';
 import { currentStep, litLandmarks } from './quests.js';
+import {
+  drawCloudShadows, drawBirdFlock, drawButterflies, drawRain,
+} from './weather.js';
 
 export const VIEW_W = 1280;
 export const VIEW_H = 800;
@@ -334,17 +337,24 @@ export function drawScene(ctx, state, camera) {
     left, top, viewW, viewH,
   );
 
+  drawCloudShadows(ctx, state, left, top, viewW, viewH);
   drawRouteLine(ctx, state);
   drawWaypoint(ctx, state);
   drawGlowStars(ctx, state, left, top, viewW, viewH);
   drawLanternPosts(ctx, state, left, top, viewW, viewH);
   drawDepthSortedWorld(ctx, state, left, top, viewW, viewH);
+  // Signposts are information, not scenery: their boards paint after
+  // the depth sort so a windmill sail can never swallow the words.
+  drawSignposts(ctx, state, left, top, viewW, viewH);
   drawObjectiveBeacon(ctx, state);
   drawLandmarkPlates(ctx, state, left, top, viewW, viewH);
+  drawButterflies(ctx, state, left, top, viewW, viewH);
+  drawBirdFlock(ctx, state, left, top, viewW, viewH);
   drawFireflies(ctx, state, left, top, viewW, viewH);
 
   ctx.restore();
   paintLight(ctx, state, camera);
+  drawRain(ctx, state, VIEW_W, VIEW_H);
 }
 
 function inView(x, y, left, top, w, h, pad = 220) {
@@ -467,9 +477,6 @@ function drawDepthSortedWorld(ctx, state, left, top, w, h) {
     if (inView(house.x + house.w / 2, house.y + house.h, left, top, w, h, 320)) {
       add(house.y + house.h, () => drawHouse(ctx, house, state));
     }
-  }
-  for (const sign of SIGNPOSTS) {
-    if (inView(sign.x, sign.y, left, top, w, h)) add(sign.y, () => drawSignpost(ctx, sign));
   }
   for (const landmark of LANDMARKS) {
     if (!inView(landmark.x, landmark.y, left, top, w, h, 460)) continue;
@@ -635,6 +642,12 @@ function drawHouse(ctx, house, state) {
     ctx.moveTo(x + w / 2 - 26, y + h - 66); ctx.lineTo(x + w / 2 + 26, y + h - 4);
     ctx.moveTo(x + w / 2 + 26, y + h - 66); ctx.lineTo(x + w / 2 - 26, y + h - 4);
     ctx.stroke();
+  }
+}
+
+function drawSignposts(ctx, state, left, top, w, h) {
+  for (const sign of SIGNPOSTS) {
+    if (inView(sign.x, sign.y, left, top, w, h)) drawSignpost(ctx, sign);
   }
 }
 
@@ -1340,6 +1353,18 @@ function drawLandmarkPlates(ctx, state, left, top, w, h) {
     const py = lm.y - PLATE_LIFT[lm.kind];
     if (!inView(px, py, left, top, w, h, 60)) continue;
     const isTarget = step && step.landmark === lm.id;
+    // Undiscovered places keep their mystery until the courier arrives
+    // (the objective always names itself, so the route stays readable).
+    const known = isTarget || !state.discovered || state.discovered.has(lm.id)
+      || dist(state.player.x, state.player.y, lm.x, lm.y) < 420;
+    if (!known) continue;
+    // Never let a plate slide under the HUD furniture at the top.
+    const cam = state.camera;
+    const screenX = (px - cam.x) * cam.zoom + VIEW_W / 2;
+    const screenY = (py - cam.y) * cam.zoom + VIEW_H / 2;
+    if (screenY < 138) continue;
+    if (screenX > VIEW_W - 300 && screenY < 270) continue; // minimap
+    if (screenX < 480 && screenY < 240) continue; // quest panel
     const text = isTarget ? `◆ ${lm.name}` : lm.name;
     const width = ctx.measureText(text).width + 34;
     ctx.fillStyle = isTarget ? 'rgba(122,74,8,0.92)' : 'rgba(24,38,30,0.78)';
@@ -1415,12 +1440,20 @@ function drawFireflies(ctx, state, left, top, w, h) {
 // Dusk warmth, night fall, and the courier's pool of lantern light.
 // Screen-space, after the world: darkness is a veil, not a repaint.
 function paintLight(ctx, state, camera) {
-  if (state.warmth > 0.01) {
+  if (state.warmth > 0.01 && state.darkness < 0.72) {
     ctx.fillStyle = `rgba(255,138,61,${state.warmth * 0.13})`;
     ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   }
   if (state.darkness > 0.01) {
-    ctx.fillStyle = `rgba(18,24,58,${state.darkness * 0.44})`;
+    // Deep blue night, not grey wash: a multiply pass darkens the
+    // ground's own colours toward blue, then a thin veil on top.
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    const depth = Math.round(255 - state.darkness * 150);
+    ctx.fillStyle = `rgb(${depth - 46},${depth - 28},${depth + 34})`;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.restore();
+    ctx.fillStyle = `rgba(11,16,50,${state.darkness * 0.22})`;
     ctx.fillRect(0, 0, VIEW_W, VIEW_H);
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
